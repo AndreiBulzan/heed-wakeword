@@ -218,7 +218,6 @@ async function chooseWord() {
 
 async function processChunk(current, chunk) {
   if (current !== capture) return;
-  trace(chunk);
   if (current.busy) return;
   current.busy = true;
   const selected = model;
@@ -289,9 +288,10 @@ async function start() {
     const node = current.node = new AudioWorkletNode(context, 'wake-word-capture', { numberOfOutputs: 0 });
     node.port.onmessage = event => processChunk(current, event.data);
     node.onprocessorerror = () => { if (capture === current) stop('Audio stopped. Try again.'); };
-    context.createMediaStreamSource(stream).connect(node);
+    const source = context.createMediaStreamSource(stream);
+    source.connect(node);
     model.detector.reset();
-    preview();
+    trace(source);
     showProbability(0);
     notice();
     hits = 0;

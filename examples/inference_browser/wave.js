@@ -9,41 +9,83 @@ const examples = {
 
 const path = document.querySelector('#samples');
 const small = matchMedia('(max-width: 680px)');
-const history = new Float32Array(144);
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+const bars = 144;
+const barMs = 10;
+const history = new Float32Array(bars + 1);
+let positions = [];
+let frame;
 let last = '';
 
-function paint() {
+function paint(phase = 0) {
+  // Keep the bar positions fixed and slide the sound between them.
+  const height = i => history[i] + (history[i + 1] - history[i]) * phase;
   // On narrow screens combine adjacent samples to keep the fine bars legible.
   const stride = small.matches ? 2 : 1;
+  if (positions.length !== bars / stride) {
+    path.setAttribute('stroke-width', stride === 2 ? 6.3 : 3.9);
+    positions = Array.from({ length: bars / stride }, (_, i) =>
+      'M' + ((i + .5) * stride * 960 / bars).toFixed(1) + ' ');
+  }
   let d = '';
-  for (let i = 0; i < history.length; i += stride) {
-    const x = (i + stride / 2) * 960 / history.length;
-    const h = Math.round(stride === 1 ? history[i] : Math.max(history[i], history[i + 1]));
-    d += 'M' + x.toFixed(1) + ' ' + (96 - h) + 'v' + (2 * h || .1);
+  for (let i = 0; i < bars; i += stride) {
+    const h = Math.round(stride === 1 ? height(i) : Math.max(height(i), height(i + 1)));
+    d += positions[i / stride] + (96 - h) + 'v' + (2 * h || .1);
   }
   if (d === last) return;
   last = d;
-  path.setAttribute('stroke-width', small.matches ? 6.3 : 3.9);
   path.setAttribute('d', d);
 }
 
 export function preview(phrase) {
+  cancelAnimationFrame(frame);
   history.fill(0);
   if (Object.hasOwn(examples, phrase)) history.set(examples[phrase], 24);
   paint();
 }
 
-export function trace(chunk) {
-  const size = 10;
-  history.copyWithin(0, size);
-  for (let i = 0; i < size; i++) {
-    let energy = 0;
-    const end = (i + 1) * chunk.length / size;
-    for (let j = i * chunk.length / size; j < end; j++) energy += chunk[j] ** 2;
-    const rms = Math.sqrt(energy * size / chunk.length);
-    history[history.length - size + i] = Math.min(90, 195 * Math.sqrt(Math.max(0, rms - .002)));
-  }
-  if (!document.hidden) paint();
+function amplitude(pcm, end, size) {
+  if (end < size) return 0; // A background tab may have missed more than the buffer holds.
+  let energy = 0;
+  for (let i = end - size; i < end; i++) energy += pcm[i] * pcm[i];
+  const rms = Math.sqrt(energy / size);
+  return Math.min(90, 195 * Math.sqrt(Math.max(0, rms - .002)));
 }
 
-small.addEventListener('change', paint);
+// Read the microphone directly so the waveform never waits for a detection batch.
+export function trace(source) {
+  preview();
+  const analyser = source.context.createAnalyser();
+  analyser.fftSize = 2048;
+  source.connect(analyser);
+  const pcm = new Float32Array(analyser.fftSize);
+  const step = Math.round(source.context.sampleRate * barMs / 1000);
+  const windowSize = step * 2; // Overlap adjacent bars to soften short spikes.
+  let time = performance.now();
+  let barsUntilQuiet = 0;
+
+  function draw(now) {
+    frame = requestAnimationFrame(draw);
+    if (document.hidden || now < time || (reduced.matches && now - time < 100)) return;
+
+    // Advance on elapsed time, including on high-refresh screens and after dropped frames.
+    const count = Math.floor((now - time) / barMs);
+    time += count * barMs;
+    const phase = (now - time) / barMs;
+    const wasActive = barsUntilQuiet > 0;
+    if (count) {
+      analyser.getFloatTimeDomainData(pcm);
+      history.copyWithin(0, count);
+      for (let i = Math.min(count, history.length) - 1; i >= 0; i--) {
+        const end = pcm.length - Math.round((i + phase) * step);
+        const level = amplitude(pcm, end, windowSize);
+        history[bars - i] = level;
+        barsUntilQuiet = level ? history.length : Math.max(0, barsUntilQuiet - 1);
+      }
+    }
+    if (barsUntilQuiet || wasActive) paint(phase);
+  }
+  frame = requestAnimationFrame(draw);
+}
+
+small.addEventListener('change', () => paint());
