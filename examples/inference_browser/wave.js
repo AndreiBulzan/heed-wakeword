@@ -11,7 +11,7 @@ const path = document.querySelector('#samples');
 const small = matchMedia('(max-width: 680px)');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const bars = 144;
-const barMs = 10;
+const barMs = 12.5; // Keep 1.8 seconds of sound in view at any screen width.
 const history = new Float32Array(bars + 1);
 let positions = [];
 let frame;
