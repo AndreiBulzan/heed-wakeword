@@ -21,8 +21,21 @@ This folder ships with four ready-made words you can switch between in the page
 2. Open `http://localhost:8000/` in any modern browser (WebAssembly plus
    AudioWorklet). Pick a word, click Start listening, allow the mic, and say it.
 
-The page shows the live probability bar, the trigger threshold marker, and a log
-of every trigger event with timestamp and scores.
+The large phrase is the wake word selector. Before listening, the waveform is
+a fixed amplitude profile of a synthetic reading of the selected phrase.
+While listening, it shows the incoming microphone samples. A small bar below
+the stop button shows the raw probability. Its tick marks the selected
+model's threshold. The bundled models require two readings in a row above
+that mark. On detection, the triggering score appears above the phrase
+while the bar keeps updating.
+
+Open **Details**
+for the live probability, threshold, energy gate, median inference time and the
+100 most recent detections in the session. After the first detection, the
+detection count opens the same view.
+
+Use **Load model** or drop the matching ONNX and JSON files onto the page.
+The latest imported pair stays available in the selector until you reload.
 
 To use your own word, train and export a model, then copy the files in:
 
@@ -58,7 +71,10 @@ ships as static files.
 
 | File | What it does |
 |---|---|
-| `index.html` | UI, mic capture, model load, visualization |
+| `index.html`, `heed.css`, `heed.svg` | Listening controls, model import and detection details |
+| `demo.js` | Microphone, model selection, runtime loading, and session state |
+| `wave.js` | Phrase profiles and live audio display |
+| `dm-sans.woff2` | Self-hosted DM Sans with its license in `dm-sans-license.txt` |
 | `audio-worklet.js` | Off-main-thread audio buffering (~100 ms chunks) |
 | `preprocessing.js` | Reference preprocessing chain: HPF (state-preserving biquad cascade), STFT, mel, log, CMN |
 | `wakeword.js` | Combines preprocessor, ONNX session, and trigger logic (EMA, hysteresis, refractory) |
