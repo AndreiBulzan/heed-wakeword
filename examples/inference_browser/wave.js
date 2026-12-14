@@ -11,15 +11,25 @@ const path = document.querySelector('#samples');
 const small = matchMedia('(max-width: 680px)');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const bars = 144;
-const barMs = 12.5; // Keep 1.8 seconds of sound in view at any screen width.
-const history = new Float32Array(bars + 1);
+const sampleMs = 12.5;
+const samplesPerBar = 2; // 3.6 seconds across the display, with a reading every 12.5 ms.
+const history = new Float32Array(bars * samplesPerBar + 3);
 let positions = [];
-let frame;
+let frame = null;
+let phase = 0;
 let last = '';
 
-function paint(phase = 0) {
-  // Keep the bar positions fixed and slide the sound between them.
-  const height = i => history[i] + (history[i + 1] - history[i]) * phase;
+// A cubic B-spline keeps the slope continuous as peaks pass the fixed bars.
+function envelope(t) {
+  const u = 1 - t;
+  const a = u ** 3 / 6;
+  const b = (4 - 6 * t * t + 3 * t ** 3) / 6;
+  const c = (4 - 6 * u * u + 3 * u ** 3) / 6;
+  const d = t ** 3 / 6;
+  return i => a * history[i] + b * history[i + 1] + c * history[i + 2] + d * history[i + 3];
+}
+
+function paint() {
   // On narrow screens combine adjacent samples to keep the fine bars legible.
   const stride = small.matches ? 2 : 1;
   if (positions.length !== bars / stride) {
@@ -27,9 +37,12 @@ function paint(phase = 0) {
     positions = Array.from({ length: bars / stride }, (_, i) =>
       'M' + ((i + .5) * stride * 960 / bars).toFixed(1) + ' ');
   }
+  const height = frame === null ? null : envelope(phase);
   let d = '';
   for (let i = 0; i < bars; i += stride) {
-    const h = Math.round(stride === 1 ? height(i) : Math.max(height(i), height(i + 1)));
+    const h = height
+      ? Math.round(4 * height((i + stride) * samplesPerBar - 1)) / 4
+      : Math.max(history[i], history[i + stride - 1]);
     d += positions[i / stride] + (96 - h) + 'v' + (2 * h || .1);
   }
   if (d === last) return;
@@ -39,6 +52,8 @@ function paint(phase = 0) {
 
 export function preview(phrase) {
   cancelAnimationFrame(frame);
+  frame = null;
+  phase = 0;
   history.fill(0);
   if (Object.hasOwn(examples, phrase)) history.set(examples[phrase], 24);
   paint();
@@ -48,44 +63,51 @@ function amplitude(pcm, end, size) {
   if (end < size) return 0; // A background tab may have missed more than the buffer holds.
   let energy = 0;
   for (let i = end - size; i < end; i++) energy += pcm[i] * pcm[i];
-  const rms = Math.sqrt(energy / size);
-  return Math.min(90, 195 * Math.sqrt(Math.max(0, rms - .002)));
+  // Ease in near the noise floor so quiet room noise doesn't sparkle.
+  const signal = Math.max(0, Math.sqrt(energy / size) - .003);
+  const gain = Math.min(1, signal / .009);
+  return Math.min(90, 195 * Math.sqrt(signal)) * gain * gain * (3 - 2 * gain);
 }
 
 // Read the microphone directly so the waveform never waits for a detection batch.
 export function trace(source) {
   preview();
   const analyser = source.context.createAnalyser();
-  analyser.fftSize = 2048;
+  analyser.fftSize = 4096;
   source.connect(analyser);
   const pcm = new Float32Array(analyser.fftSize);
-  const step = Math.round(source.context.sampleRate * barMs / 1000);
-  const windowSize = step * 2; // Overlap adjacent bars to soften short spikes.
+  const step = Math.round(source.context.sampleRate * sampleMs / 1000);
+  const windowSize = step * 3;
   let time = performance.now();
-  let barsUntilQuiet = 0;
+  let level = 0;
+  let samplesUntilQuiet = 0;
 
   function draw(now) {
     frame = requestAnimationFrame(draw);
     if (document.hidden || now < time || (reduced.matches && now - time < 100)) return;
 
     // Advance on elapsed time, including on high-refresh screens and after dropped frames.
-    const count = Math.floor((now - time) / barMs);
-    time += count * barMs;
-    const phase = (now - time) / barMs;
-    const wasActive = barsUntilQuiet > 0;
+    const count = Math.floor((now - time) / sampleMs);
+    time += count * sampleMs;
+    phase = (now - time) / sampleMs;
+    const wasActive = samplesUntilQuiet > 0;
     if (count) {
       analyser.getFloatTimeDomainData(pcm);
       history.copyWithin(0, count);
+      if (count * step + windowSize > pcm.length) level = 0;
       for (let i = Math.min(count, history.length) - 1; i >= 0; i--) {
         const end = pcm.length - Math.round((i + phase) * step);
-        const level = amplitude(pcm, end, windowSize);
-        history[bars - i] = level;
-        barsUntilQuiet = level ? history.length : Math.max(0, barsUntilQuiet - 1);
+        const target = amplitude(pcm, end, windowSize);
+        // Follow consonants promptly and let the voice settle more gently.
+        level += (target - level) * (target > level ? .38 : .18);
+        if (level < .25) level = 0;
+        history[history.length - 1 - i] = level;
+        samplesUntilQuiet = level ? history.length : Math.max(0, samplesUntilQuiet - 1);
       }
     }
-    if (barsUntilQuiet || wasActive) paint(phase);
+    if (samplesUntilQuiet || wasActive) paint();
   }
   frame = requestAnimationFrame(draw);
 }
 
-small.addEventListener('change', () => paint());
+small.addEventListener('change', paint);
